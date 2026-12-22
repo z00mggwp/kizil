@@ -986,6 +986,15 @@ mod tests {
     }
 
     #[test]
+    fn picture() {
+        let s = open(include_str!("../ornek.html"), 800.0).0.unwrap();
+        let mut c = paint::Canvas::new(1600, 1500);
+        c.draw(&s.list.items, &mut Shaper::new(ctx().0.fonts.clone()), &s.pics, 2.0, 0.0, 0.0);
+        let mut o = b"P6 1600 1500 255\n".to_vec();
+        c.px.iter().for_each(|p| o.extend([(p >> 16) as u8, (p >> 8) as u8, *p as u8]));
+        std::fs::write("ornek.ppm", o).unwrap();
+    }
+    #[test]
     fn crash_is_contained() {
         let (tx, rx) = channel();
         let p = start(ctx().0, false, move |e| drop(tx.send(e)));
