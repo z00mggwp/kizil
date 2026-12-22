@@ -1,0 +1,7 @@
+Git 'tr.wikipedia.org/wiki/Rust_(programlama_dili)' 8; Goruntu '02-vikipedi'
+Git 'youtube.com' 18; Goruntu '03-youtube'; Bellek 'youtube'
+Tik 1265 95; Goruntu '04-menu'; Tus '{ESC}'
+Tik 500 95; Tus '^a'; Tus 'tube'; Goruntu '05-oneri'; Tus '{ESC}'
+Git 'https://www.youtube.com/watch?v=aqz-KE-bpKQ' 16; Goruntu '06-video'
+Git 'booking.com' 14; Goruntu '07-booking'
+Git 'https://getbootstrap.com/docs/5.3/components/accordion/' 10; Goruntu '08-kendi-js'; Bellek 'bootstrap'

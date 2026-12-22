@@ -1,0 +1,37 @@
+name: Windows denemesi
+on:
+  push:
+    branches: [deneme]
+permissions:
+  contents: write
+concurrency:
+  group: deneme
+  cancel-in-progress: true
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable --no-self-update
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            motor/target
+          key: d-${{ hashFiles('motor/Cargo.lock') }}-${{ github.run_id }}
+          restore-keys: d-${{ hashFiles('motor/Cargo.lock') }}-
+      - run: cargo build --profile dene
+        working-directory: motor
+      - run: ./deneme.ps1
+        shell: powershell
+        continue-on-error: true
+      - if: ${{ !cancelled() && hashFiles('motor/testle') != '' }}
+        run: cargo test --profile dene *> ../sonuc/test.txt
+        working-directory: motor
+        shell: pwsh
+        continue-on-error: true
+      - if: always()
+        shell: bash
+        run: |
+          cp motor/target/dene/kizil-motor.exe /tmp/k.exe || true
+          mkdir -p sonuc && cd sonuc && git init -q -b deneme-sonuc . && git add -A && git -c user.name=Ozispro -c user.email=99733885+Ozispro@users.noreply.github.com commit -q -m "deneme sonucu" && git push -q -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" deneme-sonuc
