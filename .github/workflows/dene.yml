@@ -1,0 +1,11 @@
+name: dene
+on: { push: { branches: [dene-eski, dene-yeni] } }
+permissions: { contents: read }
+jobs:
+  motor:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable --no-self-update
+      - run: cargo test --release -- --nocapture
+        working-directory: motor
