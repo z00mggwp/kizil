@@ -410,7 +410,7 @@ pub mod tests {
         let mut r = In(&ttf[4..]);
         let n = r.u16().unwrap();
         r.take(6).unwrap();
-        let (mut dir, mut data) = (vec![], vec![]);
+        let (mut dir, mut data): (Vec<u8>, Vec<u8>) = (vec![], vec![]);
         for _ in 0..n {
             dir.extend(r.take(4).unwrap());
             r.take(4).unwrap();
