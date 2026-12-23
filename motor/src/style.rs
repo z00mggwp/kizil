@@ -172,7 +172,8 @@ fn align(v: &str) -> Option<Align> {
         "space-evenly" => Align::Evenly,
         "baseline" => Align::Baseline,
         "normal" | "auto" => Align::Auto,
-        "justify" => Align::Start,
+        // text-align: justify (justify-content için geçerli bir değer değil)
+        "justify" => Align::Between,
         _ => return None,
     })
 }

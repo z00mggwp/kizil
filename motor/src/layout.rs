@@ -1097,7 +1097,7 @@ impl Layouter<'_> {
         }
         st.open.clear();
         if st.cur.iter().any(|p| !matches!(p.k, P::Open(..) | P::Close | P::Space(..)) || p.w > 0.0 && matches!(p.k, P::Open(..))) {
-            self.finish(&mut st, b, iw, fl, ox, oy, e, false);
+            self.finish(&mut st, b, iw, fl, ox, oy, e, true);
         }
         for k in std::mem::take(&mut st.wait) {
             let mut c = std::mem::replace(&mut b.kids[k], Bx::new(None, bs.clone(), Kind::Block));
@@ -1229,7 +1229,17 @@ impl Layouter<'_> {
         if s.ellipsis && s.clip && total > avail + 0.5 {
             self.ellipsis(&mut cur, avail);
         }
-        let _ = forced;
+        // İki yana yaslama: artan yer boşluklara dağıtılır. Paragrafın son satırı ve <br> ile biten satır yaslanmaz.
+        let gaps = cur.iter().filter(|p| matches!(p.k, P::Space(..)) && p.w > 0.0).count();
+        let justify = !forced && s.align == Align::Between && !matches!(s.white, White::Pre | White::PreWrap) && gaps > 0 && avail > total;
+        if justify {
+            let extra = (avail - total) / gaps as f32;
+            for p in &mut cur {
+                if matches!(p.k, P::Space(..)) && p.w > 0.0 {
+                    p.w += extra;
+                }
+            }
+        }
         let mut x = l - ox + e[3] + indent + match s.align { Align::Center => ((avail - total) / 2.0).max(0.0), Align::End => (avail - total).max(0.0), _ => 0.0 };
         let base = e[0] + st.y + a;
         let top = e[0] + st.y;
@@ -1255,7 +1265,10 @@ impl Layouter<'_> {
                     b.frags.push(Frag::Text { x, base: base - p.shift, w, text: t, s, node: n });
                 }
                 P::Space(s, n) if w > 0.0 => {
-                    if let Some(Frag::Text { x: x0, w: w0, text, s: s0, .. }) = b.frags[marks..].last_mut() {
+                    // Yaslanan satırda boşluk ayrı parça kalır: genişliği yazı tipininkinden farklı
+                    if justify {
+                        b.frags.push(Frag::Text { x, base, w, text: " ".into(), s: s.clone(), node: n });
+                    } else if let Some(Frag::Text { x: x0, w: w0, text, s: s0, .. }) = b.frags[marks..].last_mut() {
                         if Arc::ptr_eq(s0, &s) && (*x0 + *w0 - x).abs() < 0.01 {
                             text.push(' ');
                             *w0 += w;
@@ -1263,7 +1276,7 @@ impl Layouter<'_> {
                             continue;
                         }
                     }
-                    if s.deco != 0 || s.white == White::Pre {
+                    if !justify && (s.deco != 0 || s.white == White::Pre) {
                         b.frags.push(Frag::Text { x, base, w, text: " ".into(), s, node: n });
                     }
                 }

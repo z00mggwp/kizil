@@ -1753,6 +1753,18 @@ mod tests {
         assert!((47.0..50.0).contains(&d), "{d}");
     }
 
+    #[test]
+    fn justified_text() {
+        // Aynı satırlar iki yana yaslı ve sağa yaslı: ilk satırın son kelimesi aynı yere düşer
+        let p = |align: &str, a: &str, b: &str, long: &str, c: &str| format!("<div style='width:300px;text-align:{align}'>{a} <b>{b}</b> {long} <i>{c}</i></div>");
+        let long = "M".repeat(21);
+        let html = format!("<body style='margin:0;font:16px Arial'>{}{}{}", p("justify", "ja", "b1", &long, "c1"), p("right", "ra", "b2", &long, "c2"), p("left", "la", "b3", &long, "c3"));
+        let s = open(&html, 800.0).0.unwrap();
+        let x = |t: &str| at(&s, t).0;
+        assert!(x("ja") < 1.0 && (x("b1") - x("b2")).abs() < 1.0, "ilk satır yaslanmadı: {} {} {}", x("ja"), x("b1"), x("b2"));
+        assert!((x("c1") - x("c3")).abs() < 1.0, "son satır yaslanmamalı: {} {}", x("c1"), x("c3"));
+    }
+
     /// Küçük bir sunucu: yol → (başlıklar, gövde). Gelen isteklerin tamamını kaydeder.
     fn serve(f: impl Fn(&str) -> (String, String) + Send + Sync + 'static) -> (u16, Arc<std::sync::Mutex<Vec<String>>>) {
         use std::io::{Read, Write};
