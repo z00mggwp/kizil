@@ -1492,8 +1492,10 @@ impl App {
         let i = best?.1;
         let It::Text { x, text, face, size, spacing, .. } = &s.list.items[i] else { return None };
         let (mut cx, mut n) = (*x, 0);
+        let mut last = None;
         for c in text.chars() {
-            let a = self.sh.glyph(*face, c).adv * size + spacing;
+            let (k, g) = self.sh.step(&mut last, *face, c);
+            let a = (k + g.adv) * size + spacing;
             if cx + a / 2.0 > px { break }
             cx += a;
             n += 1;

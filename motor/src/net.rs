@@ -373,6 +373,8 @@ pub enum Kind {
     Script,
     /// Betiğin kendi isteği (fetch, XMLHttpRequest)
     Fetch,
+    /// Sitenin yazı tipi dosyası
+    Font,
 }
 /// Betik isteğinin ayrıntıları
 #[derive(Clone, Debug, Default)]
@@ -431,7 +433,7 @@ pub struct Net {
 pub const UA: &str = concat!("Mozilla/5.0 (compatible) KizilFire/", env!("CARGO_PKG_VERSION"), " Kizil/", env!("CARGO_PKG_VERSION"));
 
 fn limits(k: Kind) -> usize {
-    match k { Kind::Page => 16 << 20, Kind::Style => 6 << 20, Kind::Image => 24 << 20, Kind::Script => 4 << 20, Kind::Fetch => 12 << 20 }
+    match k { Kind::Page => 16 << 20, Kind::Style => 6 << 20, Kind::Image => 24 << 20, Kind::Script => 4 << 20, Kind::Fetch => 12 << 20, Kind::Font => 12 << 20 }
 }
 
 impl Net {
@@ -567,10 +569,11 @@ impl Net {
         let hostport = if u.port().is_some() { format!("{host}:{port}") } else { host.to_string() };
         let ex = r.extra.as_deref();
         let method = match ex { Some(e) if !(e.method == "POST" && body.is_none() && r.body.is_some()) => e.method.as_str(), None if body.is_some() => "POST", _ => "GET" };
-        let fetch = r.kind == Kind::Fetch;
+        // Yazı tipleri de kimlik bilgisi taşımadan, sitenin izniyle alınır
+        let fetch = matches!(r.kind, Kind::Fetch | Kind::Font);
         let own_accept = ex.and_then(|e| e.heads.iter().find(|h| h.0.eq_ignore_ascii_case("accept"))).map(|h| h.1.clone());
         let mut h = format!("{method} {} HTTP/1.1\r\nHost: {hostport}\r\nUser-Agent: {UA}\r\nAccept: {}\r\nAccept-Language: tr-TR,tr;q=0.9,en;q=0.7\r\nAccept-Encoding: gzip, br\r\nSec-GPC: 1\r\n", &u[url::Position::BeforePath..url::Position::AfterQuery],
-            match r.kind { Kind::Page => "text/html,application/xhtml+xml,image/*;q=0.8,*/*;q=0.5", Kind::Style => "text/css,*/*;q=0.1", Kind::Image => "image/webp,image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5", Kind::Script => "*/*", Kind::Fetch => own_accept.as_deref().unwrap_or("*/*") });
+            match r.kind { Kind::Page => "text/html,application/xhtml+xml,image/*;q=0.8,*/*;q=0.5", Kind::Style => "text/css,*/*;q=0.1", Kind::Image => "image/webp,image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5", Kind::Script => "*/*", Kind::Font => "font/woff2,font/woff;q=0.9,*/*;q=0.5", Kind::Fetch => own_accept.as_deref().unwrap_or("*/*") });
         if r.kind == Kind::Page {
             h += "Upgrade-Insecure-Requests: 1\r\n";
         }
@@ -665,7 +668,7 @@ impl Net {
             }
             let _ = u.set_username("");
             let _ = u.set_password(None);
-            if let (Kind::Style | Kind::Image | Kind::Script | Kind::Fetch, Some(t)) = (r.kind, &top) {
+            if let (Kind::Style | Kind::Image | Kind::Script | Kind::Fetch | Kind::Font, Some(t)) = (r.kind, &top) {
                 if self.adblock.load(Relaxed) && self.block.read().unwrap().hit(&u, t) {
                     self.blocked.fetch_add(1, Relaxed);
                     return Err(err("engellendi"));
@@ -691,7 +694,7 @@ impl Net {
             };
             u = resp.url.clone();
             // Başka kaynağın yanıtını betik ancak o site izin verirse okuyabilir (CORS)
-            if r.kind == Kind::Fetch && r.extra.as_ref().is_none_or(|e| e.method != "OPTIONS") {
+            if matches!(r.kind, Kind::Fetch | Kind::Font) && r.extra.as_ref().is_none_or(|e| e.method != "OPTIONS") {
                 if let Some(t) = r.from.as_ref().filter(|t| t.origin() != u.origin()) {
                     let ok = resp.head.get("access-control-allow-origin").is_some_and(|v| v.trim() == "*" || v.trim() == t.origin().ascii_serialization());
                     if !ok { return Err(err("Site bu isteğe izin vermiyor (CORS).")) }

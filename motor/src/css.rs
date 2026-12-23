@@ -720,6 +720,66 @@ pub struct Rule {
 pub struct Sheet {
     pub rules: Vec<Rule>,
     pub imports: Vec<String>,
+    pub fonts: Vec<FontFace>,
+    /// Canlandırmaların bittiği görünüm: ad → son kare
+    pub ends: HashMap<String, Arc<Vec<Decl>>>,
+}
+
+pub type Ranges = Arc<Vec<(u32, u32)>>;
+/// `@font-face`: sitenin kendi yazı tipi
+#[derive(Debug, Clone, PartialEq)]
+pub struct FontFace {
+    pub family: String,
+    pub weight: (u16, u16),
+    pub italic: bool,
+    pub range: Ranges,
+    /// (sistemde aranacak mı, ad ya da adres)
+    pub src: Vec<(bool, String)>,
+}
+
+fn font_face(body: &str) -> Option<FontFace> {
+    let mut f = FontFace { family: String::new(), weight: (400, 400), italic: false, range: Arc::new(vec![]), src: vec![] };
+    for (k, v, _) in declarations(body) {
+        let low = v.to_ascii_lowercase();
+        match &*k {
+            "font-family" => f.family = unesc(v.trim().trim_matches(['"', '\''])).to_lowercase(),
+            "font-style" => f.italic = low.starts_with("italic") || low.starts_with("oblique"),
+            "font-weight" => {
+                let w: Vec<u16> = low.split_whitespace().filter_map(|w| match w { "normal" => Some(400), "bold" => Some(700), w => w.parse::<f32>().ok().map(|w| w.clamp(1.0, 1000.0) as u16) }).collect();
+                if let Some(a) = w.first() { f.weight = (*a.min(w.last()?), *a.max(w.last()?)) }
+            }
+            "unicode-range" => f.range = Arc::new(low.split(',').filter_map(|r| {
+                let r = r.trim().strip_prefix("u+")?;
+                let (a, b) = r.split_once('-').unwrap_or((r, r));
+                let hex = |s: &str, q: &str| u32::from_str_radix(&s.replace('?', q), 16).ok();
+                Some((hex(a, "0")?, hex(b, "f")?))
+            }).take(500).collect()),
+            // Eski tarayıcılar için tek adresli ikinci bir `src` yazılır; sonuncusu geçerlidir
+            "src" => f.src = commas(&v).into_iter().filter_map(|s| {
+                let l = s.trim_start().to_ascii_lowercase();
+                if l.contains("embedded-opentype") || l.contains("format(\"svg") || l.contains("format('svg") || l.contains("format(svg") { return None }
+                let r = &s.trim_start()[s.trim_start().find('(')? + 1..];
+                let r = r.trim_start();
+                let u = match r.chars().next()? { q @ ('"' | '\'') => r[1..].split(q).next()?, _ => r.split(')').next()?.trim_end() };
+                (l.starts_with("url(") || l.starts_with("local(")).then(|| (l.starts_with("local("), unesc(u)))
+            }).take(12).collect(),
+            _ => {}
+        }
+    }
+    (!f.family.is_empty() && !f.src.is_empty()).then_some(f)
+}
+
+/// `@keyframes` içinden son karenin bildirimleri
+fn last_frame(body: &str) -> Option<Arc<Vec<Decl>>> {
+    let (mut r, mut end) = (body, vec![]);
+    while let Some(e) = scan(r, b"{") {
+        let n = block(&r[e + 1..]);
+        if r[..e].split(',').any(|k| matches!(k.trim().to_ascii_lowercase().as_str(), "to" | "100%")) {
+            end.extend(declarations(&r[e + 1..e + 1 + n]).into_iter().filter(|d| !d.0.starts_with("animation")).map(|d| (d.0, d.1, false)));
+        }
+        r = &r[(e + n + 2).min(r.len())..];
+    }
+    (!end.is_empty()).then(|| Arc::new(end))
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -868,7 +928,7 @@ pub fn declarations(s: &str) -> Vec<Decl> {
                 _ => (v.trim(), false),
             };
             let k = if k.starts_with("--") { k.to_string() } else { k.to_ascii_lowercase() };
-            if !v.is_empty() && k.len() < 80 && v.len() < 60_000 {
+            if !v.is_empty() && k.len() < 80 && v.len() < if k == "src" { 6 << 20 } else { 60_000 } {
                 out.push((k.into(), v.into(), imp));
             }
         }
@@ -918,6 +978,14 @@ fn inner(s: &str, m: Media, out: &mut Sheet, parent: Option<&str>, depth: u32) {
                 // Kapsayıcı sorgusu pencere genişliğine göre yanıtlanır (yaklaşık)
                 "container" => q.find('(').is_some_and(|i| !q.contains("style(") && media(&q[i..], m)),
                 "layer" | "scope" => true,
+                "font-face" => {
+                    if out.fonts.len() < 1000 { out.fonts.extend(font_face(body)) }
+                    false
+                }
+                "keyframes" | "-webkit-keyframes" => {
+                    if let Some(f) = last_frame(body).filter(|_| out.ends.len() < 2000) { out.ends.insert(q.trim_matches(['"', '\'']).to_string(), f); }
+                    false
+                }
                 _ => false,
             };
             if go {
@@ -992,6 +1060,16 @@ pub fn vars(v: &str, get: &HashMap<Arc<str>, Arc<str>>, depth: u32) -> Option<St
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn font_faces() {
+        let mut s = Sheet::default();
+        sheet("@font-face{font-family:'My Font';font-weight:100 900;font-style:italic;src:url(old.eot);src:local('My Font'),url(a.eot?#iefix)format('embedded-opentype'),url(\"b.woff2\")format('woff2'),url(data:font/woff2;base64,AA,BB);unicode-range:U+0-FF,U+131,U+4??} p{color:red} @font-face{font-family:x}", M, &mut s);
+        assert_eq!((s.fonts.len(), s.rules.len()), (1, 1));
+        let f = &s.fonts[0];
+        assert_eq!((f.family.as_str(), f.weight, f.italic), ("my font", (100, 900), true));
+        assert_eq!(*f.range, [(0, 0xff), (0x131, 0x131), (0x400, 0x4ff)]);
+        assert_eq!(f.src, [(true, "My Font".to_string()), (false, "b.woff2".into()), (false, "data:font/woff2;base64,AA,BB".into())]);
+    }
     const M: Media = Media { w: 1000.0, h: 700.0, dark: false };
     fn px(s: &str) -> Option<f32> {
         len(s)?.px(10.0, Some(200.0), Env { rem: 16.0, vw: 1000.0, vh: 700.0 })

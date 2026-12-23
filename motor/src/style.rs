@@ -19,8 +19,18 @@ pub enum White { Normal, Nowrap, Pre, PreWrap, PreLine }
 pub enum VAlign { Base, Top, Middle, Bottom, Sub, Super, Shift(Len) }
 #[derive(Debug, Clone, PartialEq)]
 pub enum LineH { Normal, Num(f32), Px(f32) }
-#[derive(Debug, Clone, PartialEq)]
-pub struct Grad { pub angle: f32, pub stops: Vec<(Rgba, Option<Len>)>, pub radial: bool, pub conic: bool, pub repeat: bool }
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Grad {
+    pub angle: f32, pub stops: Vec<(Rgba, Option<Len>)>, pub radial: bool, pub conic: bool, pub repeat: bool,
+    /// Dairesel geçişin ortası
+    pub at: (Len, Len),
+    pub circle: bool,
+    /// closest-side, closest-corner, farthest-side, farthest-corner
+    pub reach: u8,
+    /// Açıkça verilen yarıçap(lar)
+    pub ray: Option<(Len, Len)>,
+}
+const HALF: (Len, Len) = (Len::Pct(50.0), Len::Pct(50.0));
 #[derive(Debug, Clone, PartialEq)]
 pub enum BgSize { Auto, Cover, Contain, Fixed(Len, Len) }
 #[derive(Debug, Clone, PartialEq)]
@@ -74,14 +84,16 @@ pub struct Style {
     pub border_box: bool,
     pub bg: Rgba,
     pub bg_img: Option<Arc<str>>,
-    pub grad: Option<Arc<Grad>>,
+    /// Zemindeki geçişler, alttan üste; ikinci alan resmin üstünde mi
+    pub grads: Option<Arc<Vec<(Arc<Grad>, bool)>>>,
     pub bg_size: BgSize,
     pub bg_pos: (Len, Len),
     pub bg_rep: (bool, bool),
     /// mask-image: (adres, boy, yer). Simge yazı tipleri yerine kullanılan tek renkli simgeler
     pub mask: Option<Arc<(Arc<str>, BgSize, (Len, Len))>>,
-    pub shadow: Option<Arc<Shadow>>,
-    pub inner: Option<Arc<Shadow>>,
+    /// Dış ve iç gölgeler; ilk yazılan en üsttedir
+    pub shadow: Vec<Arc<Shadow>>,
+    pub inner: Vec<Arc<Shadow>>,
     pub opacity: f32,
     pub clip: bool,
     /// overflow görünür değil
@@ -93,6 +105,11 @@ pub struct Style {
     pub deco: u8,
     pub deco_color: Option<Rgba>,
     pub shift: Option<(Len, Len)>,
+    /// Döndürme, büyütme ve eğme (2x2)
+    pub turn: Option<[f32; 4]>,
+    pub turn_at: Option<Arc<(Len, Len)>>,
+    /// Canlandırma: (adlar, sonda kalır mı, sonsuz mu)
+    pub anim: (Option<Arc<str>>, bool, bool),
     pub ellipsis: bool,
     pub column: bool,
     pub reverse: bool,
@@ -122,8 +139,8 @@ impl Style {
             visible: true, indent: 0.0, collapse: false, bspace: 0.0, glow: None, breaks: false, vars: Arc::default(),
             display: Display::Inline, pos: Pos::Static, float: 0, clear: 0, w: Len::Auto, h: Len::Auto, minw: Len::Auto, minh: Len::Auto, maxw: Len::Auto, maxh: Len::Auto, aspect: None,
             m: [ZERO; 4], p: [ZERO; 4], bw: [3.0; 4], bs: [false; 4], bk: [0; 4], bc: [None; 4], radius: [ZERO; 4], inset: [const { Len::Auto }; 4], border_box: false,
-            bg: CLEAR, bg_img: None, grad: None, bg_size: BgSize::Auto, bg_pos: (ZERO, ZERO), bg_rep: (true, true), mask: None, shadow: None, inner: None, opacity: 1.0, clip: false, scroll: false, soft: false, z: None, valign: VAlign::Base, deco: 0, deco_color: None,
-            shift: None, ellipsis: false, column: false, reverse: false, wrap: false, grow: 0.0, shrink: 1.0, basis: Len::Auto, order: 0,
+            bg: CLEAR, bg_img: None, grads: None, bg_size: BgSize::Auto, bg_pos: (ZERO, ZERO), bg_rep: (true, true), mask: None, shadow: vec![], inner: vec![], opacity: 1.0, clip: false, scroll: false, soft: false, z: None, valign: VAlign::Base, deco: 0, deco_color: None,
+            shift: None, turn: None, turn_at: None, anim: (None, false, false), ellipsis: false, column: false, reverse: false, wrap: false, grow: 0.0, shrink: 1.0, basis: Len::Auto, order: 0,
             justify: Align::Auto, items: Align::Stretch, content: Align::Stretch, selfa: Align::Auto, justify_items: Align::Stretch, justify_self: Align::Auto, gap: (ZERO, ZERO),
             cols: Arc::default(), rows: Arc::default(), auto_rows: None, auto_cols: None, areas: None, gc: Default::default(), gr: Default::default(), flow_col: false, content_str: None, fit: 0, multicol: 0, link: false, scheme: 0, svg: [None, None, None],
         }
@@ -157,6 +174,7 @@ pub struct Cascade {
     by_class: HashMap<String, Vec<u32>>,
     by_tag: HashMap<String, Vec<u32>>,
     any: Vec<u32>,
+    ends: HashMap<String, Arc<Vec<Decl>>>,
     pub env: Env,
 }
 
@@ -247,6 +265,56 @@ fn line(s: &str) -> Line {
 fn angle(s: &str) -> Option<f32> {
     [("deg", 1.0), ("grad", 0.9), ("rad", 180.0 / std::f32::consts::PI), ("turn", 360.0)].into_iter().find_map(|(u, k)| Some(s.strip_suffix(u)?.parse::<f32>().ok()? * k))
 }
+/// Yer bildirimi: `center`, `left 20%`, `top right`
+fn spot(w: &[&str]) -> (Len, Len) {
+    let (mut x, mut y) = (None, None);
+    for w in w {
+        match *w {
+            "left" => x = Some(ZERO), "right" => x = Some(Len::Pct(100.0)), "top" => y = Some(ZERO), "bottom" => y = Some(Len::Pct(100.0)),
+            w => { let l = if w == "center" { Some(Len::Pct(50.0)) } else { len(w) }; if x.is_none() { x = l } else if y.is_none() { y = l } }
+        }
+    }
+    (x.unwrap_or(Len::Pct(50.0)), y.unwrap_or(Len::Pct(50.0)))
+}
+/// `transform` işlevlerini sırayla çarpar: (kayma, 2x2 dönüşüm). Üç boyutlu olanların düzlemdeki karşılığı alınır.
+fn transform(v: &str) -> (Option<(Len, Len)>, Option<[f32; 4]>) {
+    let (mut shift, mut m): (Option<(Len, Len)>, [f32; 4]) = (None, [1.0, 0.0, 0.0, 1.0]);
+    // [a b c d]: x' = a·x + c·y, y' = b·x + d·y
+    let mul = |p: [f32; 4], q: [f32; 4]| [p[0] * q[0] + p[2] * q[1], p[1] * q[0] + p[3] * q[1], p[0] * q[2] + p[2] * q[3], p[1] * q[2] + p[3] * q[3]];
+    for f in words(v) {
+        let Some((n, a)) = func(f) else { continue };
+        let a = commas(a);
+        let l = |i: usize| a.get(i).and_then(|x| len(x)).unwrap_or(ZERO);
+        let num = |i: usize| a.get(i).and_then(|x| { let x = x.trim(); x.strip_suffix('%').map_or_else(|| x.parse().ok(), |p| p.parse::<f32>().ok().map(|p| p / 100.0)) });
+        let ang = |i: usize| a.get(i).and_then(|x| angle(x.trim())).unwrap_or(0.0).to_radians();
+        let mut go = |x: Len, y: Len| {
+            let mix = |p: f32, q: f32| match (p, q) { (1.0, 0.0) => x.clone(), (0.0, 1.0) => y.clone(), _ => Len::Sum(vec![Len::Mul(p, Box::new(x.clone())), Len::Mul(q, Box::new(y.clone()))]) };
+            let (dx, dy) = (mix(m[0], m[2]), mix(m[1], m[3]));
+            shift = Some(match shift.take() { Some((a, b)) => (Len::Sum(vec![a, dx]), Len::Sum(vec![b, dy])), None => (dx, dy) });
+        };
+        match n.trim().to_ascii_lowercase().as_str() {
+            "translate" | "translate3d" => go(l(0), l(1)),
+            "translatex" => go(l(0), ZERO),
+            "translatey" => go(ZERO, l(0)),
+            "scale" | "scale3d" => { let x = num(0).unwrap_or(1.0); m = mul(m, [x, 0.0, 0.0, num(1).unwrap_or(x)]) }
+            "scalex" => m = mul(m, [num(0).unwrap_or(1.0), 0.0, 0.0, 1.0]),
+            "scaley" => m = mul(m, [1.0, 0.0, 0.0, num(0).unwrap_or(1.0)]),
+            "rotate" | "rotatez" => { let (s, c) = ang(0).sin_cos(); m = mul(m, [c, s, -s, c]) }
+            "rotatex" => m = mul(m, [1.0, 0.0, 0.0, ang(0).cos()]),
+            "rotatey" => m = mul(m, [ang(0).cos(), 0.0, 0.0, 1.0]),
+            "skew" => m = mul(m, [1.0, ang(1).tan(), ang(0).tan(), 1.0]),
+            "skewx" => m = mul(m, [1.0, 0.0, ang(0).tan(), 1.0]),
+            "skewy" => m = mul(m, [1.0, ang(0).tan(), 0.0, 1.0]),
+            "matrix" => {
+                go(Len::Px(num(4).unwrap_or(0.0)), Len::Px(num(5).unwrap_or(0.0)));
+                m = mul(m, [num(0).unwrap_or(1.0), num(1).unwrap_or(0.0), num(2).unwrap_or(0.0), num(3).unwrap_or(1.0)]);
+            }
+            _ => {}
+        }
+    }
+    let same = m.iter().zip([1.0, 0.0, 0.0, 1.0]).all(|(a, b)| (a - b).abs() < 1e-4);
+    (shift, (!same && m.iter().all(|v| v.is_finite())).then_some(m))
+}
 fn gradient(s: &str) -> Option<Grad> {
     let (f, a) = func(s)?;
     let radial = f.contains("radial");
@@ -255,9 +323,20 @@ fn gradient(s: &str) -> Option<Grad> {
         return None;
     }
     let p = commas(a);
-    let mut g = Grad { angle: if conic { 0.0 } else { 180.0 }, stops: vec![], radial, conic, repeat: f.contains("repeating") };
+    let mut g = Grad { angle: if conic { 0.0 } else { 180.0 }, stops: vec![], radial, conic, repeat: f.contains("repeating"), at: HALF, circle: false, reach: 3, ray: None };
     for (i, x) in p.iter().enumerate() {
         let w = words(x);
+        if i == 0 && (radial || conic) {
+            if let Some(k) = w.iter().position(|x| *x == "at") { g.at = spot(&w[k + 1..]) }
+        }
+        if i == 0 && radial && w.first().is_some_and(|c| color(c).is_none()) {
+            let w: Vec<_> = w.iter().take_while(|x| **x != "at").collect();
+            g.circle = w.iter().any(|x| **x == "circle");
+            g.reach = w.iter().find_map(|x| ["closest-side", "closest-corner", "farthest-side", "farthest-corner"].iter().position(|y| y == *x)).unwrap_or(3) as u8;
+            let l: Vec<Len> = w.iter().filter_map(|x| len(x)).collect();
+            if let Some(a) = l.first() { g.ray = Some((a.clone(), l.get(1).unwrap_or(a).clone())); g.circle |= l.len() == 1 }
+            continue;
+        }
         if i == 0 && conic && matches!(w.first(), Some(&("from" | "at"))) {
             g.angle = w.iter().position(|x| *x == "from").and_then(|i| angle(w.get(i + 1)?)).unwrap_or(0.0);
             continue;
@@ -354,8 +433,9 @@ fn unquote(s: &str) -> String {
 
 impl Cascade {
     pub fn new(sheets: &[(u8, &Sheet)], env: Env) -> Self {
-        let mut c = Self { rules: vec![], by_id: HashMap::new(), by_class: HashMap::new(), by_tag: HashMap::new(), any: vec![], env, dark: false, scripts: false };
+        let mut c = Self { rules: vec![], by_id: HashMap::new(), by_class: HashMap::new(), by_tag: HashMap::new(), any: vec![], env, dark: false, scripts: false, ends: HashMap::new() };
         for (origin, s) in sheets {
+            c.ends.extend(s.ends.iter().map(|(k, v)| (k.clone(), v.clone())));
             for r in &s.rules {
                 let i = c.rules.len() as u32;
                 let k = &r.sel.parts[0].0;
@@ -464,6 +544,12 @@ impl Cascade {
             run(s, None, imp, Some(size));
         }
         s.size = size;
+        // Biten canlandırma son karesinde kalır; "belirerek gelen" bölümler böylece görünür
+        if let (Some(names), true, false) = &s.anim.clone() {
+            for d in names.split(',').filter_map(|n| self.ends.get(n.trim())).flat_map(|f| f.iter()) {
+                match vars(&d.1, &s.vars.clone(), 0) { Some(v) => self.set(s, parent, &d.0, v.trim()), None => continue }
+            }
+        }
         if s.soft && s.white == White::Pre {
             s.white = White::PreWrap;
             s.breaks = true;
@@ -520,9 +606,9 @@ impl Cascade {
             cp! {
                 "color" => color; "font-size" => size; "font-family" => family; "font-weight" => weight; "font-style" => italic; "line-height" => lh; "text-align" => align; "white-space" => white;
                 "letter-spacing" => spacing; "text-transform" => upper; "list-style" => list; "list-style-type" => list; "visibility" => visible; "font" => size, family, weight, italic, lh;
-                "background" => bg, bg_img, grad; "background-color" => bg; "background-image" => bg_img, grad; "display" => display; "position" => pos; "width" => w; "height" => h; "min-width" => minw; "min-height" => minh;
+                "background" => bg, bg_img, grads; "background-color" => bg; "background-image" => bg_img, grads; "display" => display; "position" => pos; "width" => w; "height" => h; "min-width" => minw; "min-height" => minh;
                 "max-width" => maxw; "max-height" => maxh; "margin" => m; "padding" => p; "border" => bs, bk, bw, bc; "border-radius" => radius; "border-color" => bc; "text-decoration" => deco; "float" => float; "overflow" => clip;
-                "vertical-align" => valign; "opacity" => opacity; "box-shadow" => shadow, inner; "text-shadow" => glow; "z-index" => z; "text-indent" => indent; "border-collapse" => collapse; "box-sizing" => border_box; "transform" => shift;
+                "vertical-align" => valign; "opacity" => opacity; "box-shadow" => shadow, inner; "text-shadow" => glow; "z-index" => z; "text-indent" => indent; "border-collapse" => collapse; "box-sizing" => border_box; "transform" => shift, turn; "animation" => anim;
                 "flex-wrap" => wrap; "flex-direction" => column, reverse; "justify-content" => justify; "align-items" => items; "align-content" => content; "align-self" => selfa; "gap" => gap; "flex-grow" => grow; "flex-shrink" => shrink; "flex-basis" => basis; "order" => order;
                 "background-size" => bg_size; "background-position" => bg_pos; "background-repeat" => bg_rep; "object-fit" => fit; "aspect-ratio" => aspect; "grid-template-columns" => cols; "grid-template-rows" => rows; "text-overflow" => ellipsis; "border-width" => bw; "border-style" => bs, bk;
             }
@@ -579,6 +665,7 @@ impl Cascade {
                 }
             }
             "line-height" => s.lh = match v.parse::<f32>() { Ok(n) => LineH::Num(n.max(0.0)), _ if v == "normal" => LineH::Normal, _ => match len(v).and_then(|l| l.px(em, Some(em), e)) { Some(p) => LineH::Px(p.max(0.0)), None => return } },
+            "text-align" if v == "justify" => s.align = Align::Between,
             "text-align" => if let Some(a) = align(v) { s.align = a },
             "white-space" | "white-space-collapse" | "text-wrap" | "text-wrap-mode" => s.white = match v { "nowrap" => White::Nowrap, "pre" => White::Pre, "pre-wrap" | "break-spaces" | "preserve" => White::PreWrap, "pre-line" => White::PreLine, "normal" | "wrap" | "balance" | "pretty" | "collapse" => White::Normal, _ => return },
             "overflow-wrap" | "word-wrap" | "word-break" => s.breaks = matches!(v, "break-word" | "anywhere" | "break-all"),
@@ -664,18 +751,18 @@ impl Cascade {
                 if full {
                     (s.bg, s.bg_size, s.bg_pos, s.bg_rep) = (CLEAR, BgSize::Auto, (ZERO, ZERO), (true, true));
                 }
-                (s.bg_img, s.grad) = (None, None);
+                (s.bg_img, s.grads) = (None, None);
+                let mut layers = vec![];
                 for lay in commas(v0).into_iter().rev() {
                     let (mut pos, mut size, mut dim) = (vec![], false, vec![]);
                     for w in split(&lay.replace('/', " / ").replace(" /  / ", "//").replace(": /  / ", "://"), char::is_whitespace) {
                         let lw = w.to_ascii_lowercase();
                         if lw.starts_with("url(") {
                             let u = url_of(&lay[lay.to_ascii_lowercase().find("url(").unwrap_or(0)..].split_inclusive(')').next().map(|x| x.to_string()).unwrap_or_default());
-                            (s.bg_img, s.grad) = (Some(u.into()), None);
+                            s.bg_img = Some(u.into());
+                            layers.iter_mut().for_each(|l: &mut (Arc<Grad>, bool)| l.1 = false);
                         } else if lw.contains("gradient(") {
-                            if s.bg_img.is_none() {
-                                s.grad = gradient(&lw).map(Arc::new);
-                            }
+                            if layers.len() < 16 { layers.extend(gradient(&lw).map(|g| (Arc::new(g), s.bg_img.is_some()))) }
                         } else if lw == "/" {
                             size = true;
                         } else if size && dim.len() < 2 && (len(&lw).is_some() || matches!(lw.as_str(), "auto" | "cover" | "contain")) {
@@ -695,6 +782,7 @@ impl Cascade {
                         self.set(s, parent, "background-size", &dim.join(" "));
                     }
                 }
+                if !layers.is_empty() { s.grads = Some(Arc::new(layers)) }
             }
             "mask" | "mask-image" | "mask-size" | "mask-position" | "-webkit-mask" | "-webkit-mask-image" | "-webkit-mask-size" | "-webkit-mask-position" => {
                 // Zeminle aynı söz dizimi: geçici bir stile yazdırılıp oradan alınır
@@ -736,12 +824,12 @@ impl Cascade {
                 s.bg_pos = (x.unwrap_or(Len::Pct(50.0)), y.unwrap_or(Len::Pct(50.0)));
             }
             "box-shadow" => {
-                let one = |inset: bool| commas(v).into_iter().filter(|x| x.contains("inset") == inset).find_map(|x| {
+                let one = |inset: bool| commas(v).into_iter().filter(|x| x.contains("inset") == inset).take(8).filter_map(|x| {
                     let w = words(x);
                     let n: Vec<f32> = w.iter().filter_map(|x| px(x)).collect();
                     let c = w.iter().find_map(|x| color(x)).unwrap_or(s.color);
                     (n.len() >= 2 && c.3 > 0).then(|| Arc::new(Shadow { x: n[0], y: n[1], blur: n.get(2).copied().unwrap_or(0.0).clamp(0.0, 80.0), spread: n.get(3).copied().unwrap_or(0.0), color: c, inset }))
-                });
+                }).collect();
                 (s.shadow, s.inner) = (one(false), one(true));
             }
             "opacity" => s.opacity = v.strip_suffix('%').map_or_else(|| v.parse().ok(), |p| p.parse::<f32>().ok().map(|p| p / 100.0)).unwrap_or(1.0f32).clamp(0.0, 1.0),
@@ -758,20 +846,22 @@ impl Cascade {
             }
             "text-decoration-color" => s.deco_color = color(v),
             "text-overflow" => s.ellipsis = v == "ellipsis",
-            "transform" | "translate" => {
-                s.shift = None;
-                if k == "translate" {
-                    let w: Vec<_> = words(v).into_iter().filter_map(len).collect();
-                    s.shift = w.first().map(|a| (a.clone(), w.get(1).cloned().unwrap_or(ZERO)));
-                }
-                for f in words(v0) {
-                    if let Some((n, a)) = func(f) {
-                        let a: Vec<_> = commas(a).into_iter().filter_map(len).collect();
-                        let g = |i: usize| a.get(i).cloned().unwrap_or(ZERO);
-                        match n { "translate" | "translate3d" => s.shift = Some((g(0), g(1))), "translateX" => s.shift = Some((g(0), ZERO)), "translateY" => s.shift = Some((ZERO, g(0))), "scale" if f.contains("(0)") => s.visible = false, _ => {} }
-                    }
-                }
+            "translate" => {
+                let w: Vec<_> = words(v).into_iter().filter_map(len).collect();
+                s.shift = w.first().map(|a| (a.clone(), w.get(1).cloned().unwrap_or(ZERO)));
             }
+            "transform" | "-webkit-transform" => (s.shift, s.turn) = transform(v0),
+            "rotate" | "scale" => (_, s.turn) = transform(&format!("{k}({})", words(v).join(","))),
+            "transform-origin" | "-webkit-transform-origin" => s.turn_at = Some(Arc::new(spot(&words(v)))),
+            "animation" | "-webkit-animation" => {
+                let all = commas(v0);
+                let has = |n: &[&str]| all.iter().any(|a| words(a).iter().any(|w| n.contains(w)));
+                let names: Vec<&str> = all.iter().flat_map(|a| words(a)).filter(|w| self.ends.contains_key(*w)).collect();
+                s.anim = ((!names.is_empty()).then(|| names.join(",").into()), has(&["forwards", "both"]), has(&["infinite"]));
+            }
+            "animation-name" | "-webkit-animation-name" => s.anim.0 = (v0 != "none").then(|| v0.into()),
+            "animation-fill-mode" | "-webkit-animation-fill-mode" => s.anim.1 = v.contains("forwards") || v.contains("both"),
+            "animation-iteration-count" => s.anim.2 = v.contains("infinite"),
             "flex-direction" => (s.column, s.reverse) = (v.starts_with("column"), v.ends_with("reverse")),
             "flex-wrap" => s.wrap = v.starts_with("wrap"),
             "flex-flow" => for w in words(v) { self.set(s, parent, if w.contains("wrap") { "flex-wrap" } else { "flex-direction" }, w) },
@@ -954,7 +1044,11 @@ pub fn text(s: &Style, k: &str, size: Option<(f32, f32)>, env: Env) -> Option<St
         "justify-content" => al(s.justify).into(), "align-items" => al(s.items).into(),
         "gap" | "column-gap" => len(&s.gap.1, "normal"), "row-gap" => len(&s.gap.0, "normal"),
         "content" => s.content_str.as_ref().map_or("none".into(), |c| format!("\"{c}\"")),
-        "transform" => match &s.shift { Some((x, y)) => format!("matrix(1, 0, 0, 1, {}, {})", x.px(s.size, base, env).unwrap_or(0.0), y.px(s.size, size.map(|z| z.1), env).unwrap_or(0.0)), None => "none".into() },
+        "transform" if s.shift.is_none() && s.turn.is_none() => "none".into(),
+        "transform" => {
+            let (m, (x, y)) = (s.turn.unwrap_or([1.0, 0.0, 0.0, 1.0]), s.shift.clone().unwrap_or((ZERO, ZERO)));
+            format!("matrix({}, {}, {}, {}, {}, {})", m[0], m[1], m[2], m[3], x.px(s.size, base, env).unwrap_or(0.0), y.px(s.size, size.map(|z| z.1), env).unwrap_or(0.0))
+        }
         "transition-duration" | "transition-delay" | "animation-duration" | "animation-delay" => "0s".into(),
         "animation-name" | "filter" | "clip-path" | "will-change" => "none".into(),
         "pointer-events" | "cursor" => "auto".into(),
@@ -1001,6 +1095,38 @@ mod tests {
         assert_eq!(gradient("linear-gradient(red, blue)").unwrap().stops[0].1, None);
     }
     #[test]
+    fn transforms() {
+        let e = Env { rem: 16.0, vw: 0.0, vh: 0.0 };
+        let near = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-3);
+        assert!(near(transform("rotate(90deg)").1.unwrap(), [0.0, 1.0, -1.0, 0.0]));
+        assert!(near(transform("scale(2, 50%) rotate(0)").1.unwrap(), [2.0, 0.0, 0.0, 0.5]));
+        assert_eq!(transform("translateX(-50%)"), (Some((Len::Pct(-50.0), ZERO)), None));
+        // Önce büyütülürse kayma da büyür
+        let (s, m) = transform("scale(2) translate(10px, 5px)");
+        let s = s.unwrap();
+        assert!(near(m.unwrap(), [2.0, 0.0, 0.0, 2.0]) && s.0.px(16.0, None, e) == Some(20.0) && s.1.px(16.0, None, e) == Some(10.0));
+        assert_eq!((transform("none"), transform("rotate(360deg)").1), ((None, None), None));
+        assert_eq!(of("<p id=x>", "p{transform:rotate(9deg);transform:inherit}", "x").turn, None);
+    }
+    #[test]
+    fn layers() {
+        let s = of("<p id=x>", "p{background:linear-gradient(red,blue),url(a.png),linear-gradient(blue,red);box-shadow:0 1px red,0 2px blue,inset 0 0 3px red;text-align:justify}", "x");
+        assert_eq!(s.grads.unwrap().iter().map(|g| g.1).collect::<Vec<_>>(), [false, true]);
+        assert_eq!((s.bg_img.as_deref(), s.shadow.len(), s.inner.len(), s.align), (Some("a.png"), 2, 1, Align::Between));
+        let g = gradient("radial-gradient(circle at top right, red, blue 70%)").unwrap();
+        assert_eq!((g.at, g.circle, g.reach, g.stops.len()), ((Len::Pct(100.0), ZERO), true, 3, 2));
+        assert_eq!(gradient("radial-gradient(red, blue)").unwrap().stops.len(), 2);
+    }
+    #[test]
+    fn last_frames() {
+        let k = "@keyframes in{from{opacity:0}to{opacity:1;transform:none}} p{opacity:0;transform:scale(2);";
+        let op = |r: &str| { let s = of("<p id=x>", &format!("{k}{r}}}"), "x"); (s.opacity, s.turn.is_none()) };
+        assert_eq!(op("animation:in 1s ease forwards"), (1.0, true));
+        assert_eq!(op("animation-name:in;animation-fill-mode:both"), (1.0, true));
+        assert_eq!(op("animation:in 1s"), (0.0, false));
+        assert_eq!(op("animation:in 1s infinite both"), (0.0, false));
+    }
+    #[test]
     fn quotes() {
         let d = crate::html::parse("<q>a</q>", false);
         let c = Cascade::new(&[(0, &ua())], Env { rem: 16.0, vw: 1000.0, vh: 700.0 });
@@ -1028,6 +1154,6 @@ mod tests {
         assert_eq!(of("<div style='background:url(https://a.com/b.png?x=1) 10px 0'><b id=x>", "", "x").weight, 700);
         assert_eq!(of("<div id=x style='background:url(https://a.com/b.png?x=1) 10px 0'>", "", "x").bg_img.as_deref(), Some("https://a.com/b.png?x=1"));
         assert_eq!(marker("lower-roman", 14).as_deref(), Some("xiv."));
-        assert_eq!(of("<a href=x><span id=x>", "a{color:red} span{color:inherit;background:linear-gradient(to right,red,blue 80%)}", "x").grad.as_ref().unwrap().stops.len(), 2);
+        assert_eq!(of("<a href=x><span id=x>", "a{color:red} span{color:inherit;background:linear-gradient(to right,red,blue 80%)}", "x").grads.as_ref().unwrap()[0].0.stops.len(), 2);
     }
 }

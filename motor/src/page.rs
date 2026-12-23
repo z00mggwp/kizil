@@ -10,7 +10,7 @@ use crate::{
     net::{self, Kind, Net, Req, Resp},
     paint::{self, Builder, It, List, Pics, R},
     style::{self, Cascade, Style},
-    text::{Fonts, Shaper},
+    text::{Face, Fonts, Shaper, Web},
 };
 use std::{
     cell::RefCell,
@@ -65,6 +65,8 @@ pub enum What {
     Page(Result<Resp, String>, Url),
     Css(u64, Option<String>),
     Script(Id, Option<String>),
+    /// Sitenin yazı tipi: (özet, açılmış dosya, değişken kalınlık mı)
+    Font(u64, Option<(String, Arc<Vec<u8>>, bool)>),
     Fetch(u32, Result<Resp, String>),
     Img(Arc<str>, Option<(Arc<Vec<u8>>, Natural)>),
     Pic((Arc<str>, u32, u32), Option<Vec<[u8; 4]>>),
@@ -109,6 +111,8 @@ pub struct Scene {
     pub live: u8,
     /// Şifresiz bağlantıda parola kutusu var
     pub risky: bool,
+    /// Sahne ekranda olduğu sürece sayfanın yazı tipleri bellekte kalır
+    pub faces: Vec<Arc<Face>>,
 }
 
 pub const ICON: u32 = 32;
@@ -427,7 +431,9 @@ impl Page {
                     self.pics = HashMap::new();
                     self.last = None;
                     self.cascade = None;
+                    let web = std::mem::take(&mut self.sh.web);
                     self.sh = Shaper::new(self.ctx.fonts.clone());
+                    self.sh.web = web;
                 }
             }
             Cmd::Dark(d) => {
@@ -506,6 +512,15 @@ impl Page {
                 self.cascade = None;
                 self.progress();
                 self.soon(if self.sheets_left == 0 { 0 } else { 80 });
+            }
+            What::Font(key, d) => {
+                self.busy = self.busy.saturating_sub(1);
+                if let (Some(w), Some(d)) = (self.sh.web.iter_mut().find(|w| w.key == key), d) {
+                    w.data = Some(d);
+                    self.sh.renew();
+                    self.soon(if self.busy == 0 { 0 } else { 60 });
+                }
+                self.progress();
             }
             What::Script(n, t) => {
                 self.heavy += t.as_ref().map_or(0, String::len);
@@ -595,6 +610,8 @@ impl Page {
         self.decoding = HashSet::new();
         self.values = HashMap::new();
         self.css = vec![];
+        self.sh.web = vec![];
+        self.sh.renew();
         (self.imports, self.sheets_left, self.busy, self.total) = (0, 0, 0, 0);
         (self.focus, self.cascade, self.last) = (None, None, None);
         self.y = 0.0;
@@ -753,6 +770,7 @@ impl Page {
         let dom = self.dom.take()?;
         let env = Env { rem: 16.0, vw: self.vw, vh: self.vh };
         let m = self.media();
+        if self.cascade.is_none() { self.typefaces(m) }
         let css = self.cascade.take().unwrap_or_else(|| {
             let ua = style::ua();
             let mut v = vec![(0u8, &ua)];
@@ -795,9 +813,50 @@ impl Page {
         self.dom = Some(dom);
         self.cascade = Some(css);
         for k in want { self.want(k) }
+        self.fetch_fonts(&list);
         self.stale = false;
         self.ready = Some(Laid { list, h, dark });
         Some(())
+    }
+
+    /// Biçim dosyalarındaki `@font-face` bildirimlerini toplar; daha önce inenler korunur
+    fn typefaces(&mut self, m: Media) {
+        let all: Vec<_> = self.css.iter().filter(|s| css::media(&s.media, m)).filter_map(|s| s.sheet.as_ref()).flat_map(|s| s.fonts.iter()).collect();
+        if all.len() == self.sh.web.len() && all.iter().zip(&self.sh.web).all(|(a, b)| **a == b.face) { return }
+        let mut old = std::mem::take(&mut self.sh.web);
+        let mut new: Vec<Web> = vec![];
+        for f in all.into_iter().take(2000) {
+            new.push(match old.iter().position(|w| w.face == *f) {
+                Some(i) => old.swap_remove(i),
+                None => { self.slots += 1; Web { face: f.clone(), key: self.slots, asked: false, sent: false, data: None } }
+            });
+        }
+        self.sh.web = new;
+        self.sh.renew();
+    }
+    /// Yalnızca sayfada geçen harflerin bulunduğu dosyalar indirilir
+    fn fetch_fonts(&mut self, l: &List) {
+        if !self.sh.web.iter().any(|w| w.asked && !w.sent) { return }
+        let mut used = HashSet::new();
+        l.items.iter().chain(&l.fixed).for_each(|i| i.letters(&mut used));
+        let left = 60usize.saturating_sub(self.sh.web.iter().filter(|w| w.sent).count());
+        let todo: Vec<_> = self.sh.web.iter_mut().filter(|w| w.asked && !w.sent && used.iter().any(|c| w.has(*c))).take(left).map(|w| { w.sent = true; (w.key, w.face.src.clone()) }).collect();
+        for (key, src) in todo {
+            self.busy += 1;
+            self.total += 1;
+            let (n, from, fonts, own) = (self.ctx.net.clone(), self.url.clone(), self.ctx.fonts.clone(), self.own);
+            self.task(async move {
+                for (local, u) in src {
+                    let raw = if local { fonts.local(&u) } else if u.starts_with("data:") { data_url(&u) } else {
+                        let Some(url) = from.join(&u).ok().filter(|u| u.scheme().starts_with("http") && !own) else { continue };
+                        n.get(Req::new(url, Kind::Font, Some(from.clone()))).await.ok().filter(|r| r.status == 200).map(|r| r.body)
+                    };
+                    let Some(raw) = raw else { continue };
+                    if let Some(d) = typeface(raw).await { return What::Font(key, Some(d)) }
+                }
+                What::Font(key, None)
+            });
+        }
     }
 
     fn show(&mut self) {
@@ -820,10 +879,10 @@ impl Page {
         let risky = !self.own && self.url.scheme() == "http" && !net::is_local(&self.url) && has("input", &|n| dom.attr(n, "type").is_some_and(|t| t.eq_ignore_ascii_case("password")));
         let back = list.canvas.unwrap_or(if dark_page { Rgba(28, 28, 32, 255) } else { Rgba(255, 255, 255, 255) });
         // Resimlerin ekrandaki yerleri: yakın olanlar açılır
-        let spots: Vec<(R, Arc<str>)> = list.items.iter().chain(&list.fixed).filter_map(|i| if let It::Img(r, k, ..) = i { Some((*r, k.clone())) } else { None }).collect();
+        let spots: Vec<(R, Arc<str>)> = list.items.iter().chain(&list.fixed).fold(vec![], |mut v, i| { i.pictures(&mut v); v });
         let on = |l: &[&str]| self.scripting && l.iter().any(|t| self.types.contains(*t));
         let live = on(&["click", "mousedown", "mouseup", "pointerdown", "pointerup", "touchstart", "touchend"]) as u8 | (on(&["mouseover", "mouseout", "mouseenter", "mouseleave", "mousemove"]) as u8) << 1 | (on(&["keydown", "keyup", "keypress"]) as u8) << 2 | (on(&["scroll"]) as u8) << 3;
-        let scene = Scene { list, pics: HashMap::new(), links, h, w: if w > self.vw + 8.0 { w.min(20_000.0) + 8.0 } else { self.vw }, k: self.k, back, focus: self.focus.map(|f| f.0), live, risky };
+        let scene = Scene { list, pics: HashMap::new(), links, h, w: if w > self.vw + 8.0 { w.min(20_000.0) + 8.0 } else { self.vw }, k: self.k, back, focus: self.focus.map(|f| f.0), live, risky, faces: self.sh.keep.values().cloned().collect() };
         if self.scripting && self.phase == 0 { self.first = self.first.max(words_in(&scene.list).0) }
         self.last = Some((spots, Arc::new(scene)));
         self.pictures();
@@ -860,7 +919,7 @@ impl Page {
         // Çizim listesi paylaşılır, yalnızca resim tablosu yenilenir
         let s = match Arc::try_unwrap(s) {
             Ok(mut s) => { s.pics = self.pics.clone(); s }
-            Err(s) => Scene { list: List { items: s.list.items.clone(), fixed: s.list.fixed.clone(), hits: s.list.hits.clone(), canvas: s.list.canvas, anchors: s.list.anchors.clone(), veil: s.list.veil }, pics: self.pics.clone(), links: s.links.clone(), ..*s },
+            Err(s) => Scene { list: List { items: s.list.items.clone(), fixed: s.list.fixed.clone(), hits: s.list.hits.clone(), canvas: s.list.canvas, anchors: s.list.anchors.clone(), veil: s.list.veil }, pics: self.pics.clone(), links: s.links.clone(), faces: s.faces.clone(), ..*s },
         };
         let s = Arc::new(s);
         (self.out)(Ev::Scene(s.clone()));
@@ -1596,6 +1655,27 @@ pub fn html_escape(s: &str) -> String {
 }
 
 /// CSS içindeki göreli resim adreslerini dosyanın kendi adresine göre tamamlar
+/// İnen dosyayı açar ve bütün harflerini dener. Kilitlenen dosya zaman aşımıyla elenir; üst üste kilitlenenler varsa yenisi denenmez.
+async fn typeface(raw: Vec<u8>) -> Option<(String, Arc<Vec<u8>>, bool)> {
+    static STUCK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    if STUCK.load(Relaxed) > 2 { return None }
+    let late = Arc::new(AtomicBool::new(false));
+    let mark = late.clone();
+    let job = tokio::task::spawn_blocking(move || {
+        let d = crate::woff::sfnt(&raw)?;
+        let good = crate::woff::sound(&d);
+        if mark.load(Relaxed) { STUCK.fetch_sub(1, Relaxed); }
+        if !good { return None }
+        let var = ttf_parser::Face::parse(&d, 0).ok()?.variation_axes().into_iter().any(|a| a.tag == ttf_parser::Tag::from_bytes(b"wght"));
+        let sum = ring::digest::digest(&ring::digest::SHA256, &d).as_ref().iter().map(|b| format!("{b:02x}")).collect();
+        Some((sum, Arc::new(d), var))
+    });
+    match tokio::time::timeout(Duration::from_secs(5), job).await {
+        Ok(r) => r.ok()?,
+        Err(_) => { STUCK.fetch_add(1, Relaxed); late.store(true, Relaxed); None }
+    }
+}
+
 fn absolute(t: &str, base: &Url) -> String {
     // @import "x.css" biçimi de aynı yoldan geçer
     let t = &t.replace("@import \"", "@import url(\"").replace("@import '", "@import url('");
@@ -1679,6 +1759,67 @@ mod tests {
         s.list.items.iter().find_map(|i| if let It::Text { x, base, text, .. } = i { text.contains(t).then_some((*x, *base)) } else { None }).unwrap_or_else(|| panic!("{t} yok"))
     }
 
+    /// Son sahne: yazı tipleri ve resimler yüklendikten sonra
+    fn full(html: &str, w: f32) -> Arc<Scene> {
+        let (tx, rx) = channel();
+        let p = start(ctx().0, false, move |e| drop(tx.send(e)));
+        p.send(Cmd::Size(w, 600.0, 1.0)).unwrap();
+        p.send(Cmd::Net(0, What::Page(Ok(Resp { url: Url::parse("https://deneme.test/a/").unwrap(), status: 200, head: HashMap::from([("content-type".into(), "text/html; charset=utf-8".into())]), body: html.as_bytes().to_vec(), file: None }), Url::parse("https://deneme.test/").unwrap()))).unwrap();
+        let mut last = None;
+        while let Ok(e) = rx.recv_timeout(Duration::from_millis(if last.is_some() { 1500 } else { 20_000 })) {
+            if let Ev::Scene(s) = e { last = Some(s) }
+        }
+        last.expect("sahne yok")
+    }
+    fn b64(d: &[u8]) -> String {
+        let t = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        d.chunks(3).map(|c| { let v = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32; (0..4).map(|i| if i > c.len() { '=' } else { t[(v >> (18 - 6 * i)) as usize & 63] as char }).collect::<String>() }).collect()
+    }
+
+    #[test]
+    fn web_fonts() {
+        let font = b64(&crate::woff::tests::sample());
+        let wide = |s: &Scene, t: &str| s.list.items.iter().find_map(|i| if let It::Text { w, text, .. } = i { (&**text == t).then_some(*w) } else { None }).unwrap_or_else(|| panic!("{t} yok"));
+        // a = 1em, b = 2em; bilinmeyen harf sistem yazı tipinden gelir
+        let s = full(&format!("<style>@font-face{{font-family:Kare;src:local(boyle bir yazi tipi yok),url(data:font/woff2;base64,{font})}} p{{font:20px Kare,Arial}} i{{font:normal 20px Arial}}</style><p>ab<p>aab<p>aac<p><i>c</i>"), 900.0);
+        assert_eq!((wide(&s, "ab"), wide(&s, "aab")), (60.0, 80.0));
+        assert!((wide(&s, "aac") - 40.0 - wide(&s, "c")).abs() < 0.1);
+        assert!(!s.faces.is_empty());
+        // Harf gerçekten çizilir: kare dolu siyahtır
+        let (x, y) = at(&s, "ab");
+        let mut c = paint::Canvas::new(900, 600);
+        c.draw(&s.list.items, &mut Shaper::new(ctx().0.fonts.clone()), &s.pics, 1.0, 0.0, 0.0);
+        assert_eq!(c.px[(y as usize - 5) * 900 + x as usize + 10] & 255, 0);
+        // unicode-range dışındaki harf için dosya kullanılmaz
+        let s = full(&format!("<style>@font-face{{font-family:Kare;src:url(data:font/woff2;base64,{font});unicode-range:U+62}} p{{font:20px Kare,Arial}}</style><p>b<p>a"), 900.0);
+        assert!(wide(&s, "b") == 40.0 && wide(&s, "a") < 15.0);
+        // Bozuk dosya sayfayı etkilemez
+        let s = full("<style>@font-face{font-family:Kare;src:url(data:font/woff2;base64,d09GMgABAAAA)} p{font:20px Kare,Arial}</style><p>a", 900.0);
+        assert!(wide(&s, "a") < 15.0);
+    }
+    #[test]
+    fn justified() {
+        let t = "bir iki üç dört beş altı yedi sekiz dokuz on on bir on iki on üç";
+        let ends = |al: &str| {
+            let s = full(&format!("<body style='margin:0'><p style='margin:0;width:200px;text-align:{al}'>{t}"), 900.0);
+            let mut l: Vec<(f32, f32)> = vec![];
+            for i in &s.list.items { if let It::Text { x, base, w, .. } = i { match l.last_mut() { Some(p) if p.0 == *base => p.1 = x + w, _ => l.push((*base, x + w)) } } }
+            l
+        };
+        let (a, b) = (ends("left"), ends("justify"));
+        assert!(a.len() > 2 && a.len() == b.len());
+        assert!(b[..b.len() - 1].iter().all(|l| (l.1 - 200.0).abs() < 0.6), "{b:?}");
+        assert!((b.last().unwrap().1 - a.last().unwrap().1).abs() < 0.1);
+    }
+    #[test]
+    fn transformed() {
+        let s = full("<body style='margin:0'><div style='position:absolute;left:100px;top:100px;width:60px;height:20px;transform:rotate(90deg)'><a href=/x style='display:block;height:20px'>git</a></div><p style='transform:scale(2);transform-origin:0 0;margin:0;font-size:10px'>iki", 900.0);
+        assert!(s.list.items.iter().any(|i| matches!(i, It::Turn(..))));
+        // Tıklanacak yer de döner
+        assert!(s.list.hits.iter().any(|h| h.0.has(130.0, 85.0)) && !s.list.hits.iter().any(|h| h.0.has(105.0, 110.0)));
+        assert!(s.list.items.iter().any(|i| matches!(i, It::Text { size, text, .. } if *size == 20.0 && &**text == "iki")));
+    }
+
     #[test]
     fn hostile_pages() {
         let n = |s: &str, k: usize| s.repeat(k);
@@ -1701,6 +1842,10 @@ mod tests {
             ("arka plan tekrarı", "<div style='width:5000px;height:5000px;background:url(data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7)'></div>x".into()),
             ("bozuk yazı", "<p>\u{0}\u{ffff}\u{202e}\u{10ffff}👨‍👩‍👧‍👦 e\u{301}\u{301}\u{301} مرحبا שלום 你好".into()),
             ("details", n("<details open><summary>", 200)),
+            ("iç içe dönüşüm", format!("<style>div{{transform:rotate(3deg) scale(1.1);padding:1px;background:#eee}}</style>{}x", n("<div>", 200))),
+            ("çok dönüşüm", format!("<style>b{{position:absolute;left:0;top:0;width:900px;height:600px;transform:rotate(5deg);background:red}}</style>{}", n("<b>a</b>", 400))),
+            ("bozuk dönüşüm", "<p style='transform:rotate(1e39deg) scale(1e30,1e-30) matrix(1,2,3)'>x<p style='transform:scale(0)'>y<p style='transform:skew(90deg,90deg);background:radial-gradient(0px at 1e38px 0,red,blue)'>z".into()),
+            ("kareli zemin", "<div style='width:9000px;height:9000px;background:linear-gradient(red 1px,transparent 1px),linear-gradient(90deg,red 1px,transparent 1px);background-size:3px 3px'>x</div>".into()),
             ("çok gölge", format!("<div style='text-shadow:{}0 0 60px red'>{}</div>", n("0 0 60px red,", 7), n("<p>merhaba dünya merhaba dünya merhaba dünya merhaba dünya</p>", 500))),
             ("çok çizgi", format!("<style>p{{border:1px dotted;border-radius:9px;margin:0;line-height:3px}}</style>{}", n("<p>a</p>", 500))),
             ("negatif", "<div style='display:flex;gap:-50px;width:-5px'><p style='flex:-1 -1 -50px;margin:-9999px'>x</div><div style='display:grid;gap:-9px;grid-template-columns:-5px minmax(-1px,-9fr)'><p>y</div>".into()),

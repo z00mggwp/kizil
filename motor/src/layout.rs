@@ -637,7 +637,7 @@ impl Layouter<'_> {
                         let keep = matches!(s.white, White::Pre | White::PreWrap);
                         let brk = !matches!(s.white, White::Nowrap | White::Pre);
                         let mut cur = String::new();
-                        let t = case(t, s.upper, self.tr);
+                        let t = self.sh.iconic(f, case(t, s.upper, self.tr));
                         for c in t.chars().chain(['\u{0}']) {
                             if c == '\n' && keep || c == '\n' && s.white == White::PreLine || matches!(c, ' ' | '\n' | '\t' | '\r' | '\0' | '\u{200b}') {
                                 if !cur.is_empty() {
@@ -976,7 +976,7 @@ impl Layouter<'_> {
             match i {
                 Inl::Text(t, s, n) => {
                     let f = self.sh.pick(&s.family, s.weight, s.italic);
-                    let t = case(t, s.upper, self.tr);
+                    let t = self.sh.iconic(f, case(t, s.upper, self.tr));
                     let (a, d) = self.strut(s, f);
                     let shift = self.shift(s);
                     let keep = matches!(s.white, White::Pre | White::PreWrap);
@@ -1097,7 +1097,7 @@ impl Layouter<'_> {
         }
         st.open.clear();
         if st.cur.iter().any(|p| !matches!(p.k, P::Open(..) | P::Close | P::Space(..)) || p.w > 0.0 && matches!(p.k, P::Open(..))) {
-            self.finish(&mut st, b, iw, fl, ox, oy, e, false);
+            self.finish(&mut st, b, iw, fl, ox, oy, e, true);
         }
         for k in std::mem::take(&mut st.wait) {
             let mut c = std::mem::replace(&mut b.kids[k], Bx::new(None, bs.clone(), Kind::Block));
@@ -1229,7 +1229,17 @@ impl Layouter<'_> {
         if s.ellipsis && s.clip && total > avail + 0.5 {
             self.ellipsis(&mut cur, avail);
         }
-        let _ = forced;
+        // İki yana yaslama: artan yer sözcük aralarına dağılır; paragrafın son satırına dokunulmaz
+        let mut total = total;
+        if s.align == Align::Between && !forced && total < avail {
+            let n = cur.iter().filter(|p| matches!(p.k, P::Space(..)) && p.w > 0.0).count();
+            if n > 0 {
+                let more = (avail - total) / n as f32;
+                cur.iter_mut().filter(|p| matches!(p.k, P::Space(..)) && p.w > 0.0).for_each(|p| p.w += more);
+                total = avail;
+            }
+        }
+        let wide = s.align == Align::Between && !forced;
         let mut x = l - ox + e[3] + indent + match s.align { Align::Center => ((avail - total) / 2.0).max(0.0), Align::End => (avail - total).max(0.0), _ => 0.0 };
         let base = e[0] + st.y + a;
         let top = e[0] + st.y;
@@ -1255,7 +1265,7 @@ impl Layouter<'_> {
                     b.frags.push(Frag::Text { x, base: base - p.shift, w, text: t, s, node: n });
                 }
                 P::Space(s, n) if w > 0.0 => {
-                    if let Some(Frag::Text { x: x0, w: w0, text, s: s0, .. }) = b.frags[marks..].last_mut() {
+                    if let (false, Some(Frag::Text { x: x0, w: w0, text, s: s0, .. })) = (wide, b.frags[marks..].last_mut()) {
                         if Arc::ptr_eq(s0, &s) && (*x0 + *w0 - x).abs() < 0.01 {
                             text.push(' ');
                             *w0 += w;
