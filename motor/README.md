@@ -56,7 +56,7 @@ Eski sürüme dönülmez. Yeni sürümde `Kizil-V.X.Y.Z-Windows.exe` adı ve `vX
     cargo build --release
     cargo test --release
 
-Windows'ta MSVC araçları önerilir; exe tek başına çalışır. Pardus ve Debian'da önce `sudo apt install build-essential libgtk-3-dev libwebkit2gtk-4.1-dev`; `linux/paketle.sh` .deb paketini hazırlar. Wayland oturumunda XWayland üzerinden çalışır.
+Windows'ta MSVC araçları önerilir; exe tek başına çalışır. Pardus ve Debian'da önce `sudo apt install build-essential libgtk-3-dev libwebkit2gtk-4.1-dev libasound2-dev`; `linux/paketle.sh` .deb paketini hazırlar. Wayland oturumunda XWayland üzerinden çalışır.
 
 Testlerin arasında bozuk ve kötü niyetli sayfalar, sonsuz döngülü ve bellek dolduran betikler, sahte sertifika, çerez ve kaynaklar arası istek kuralları da var.
 

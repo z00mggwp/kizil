@@ -541,8 +541,8 @@ impl Layouter<'_> {
                 }
                 image(self, &format!("svg:{x}"))
             }
-            "video" => match d.attr(n, "poster") {
-                Some(p) => image(self, &p.to_string()),
+            "video" => match [format!("film:{n}"), format!("durdu:{n}")].into_iter().find(|k| self.images.contains_key(k.as_str())).or_else(|| d.attr(n, "poster").map(String::from)) {
+                Some(p) => image(self, &p),
                 None => control("▶ Videoyu oynat".into(), true),
             },
             "canvas" => image(self, &format!("tuval:{n}")),

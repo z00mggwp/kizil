@@ -34,12 +34,16 @@ tokio = { version = "1", default-features = false, features = ["rt", "rt-multi-t
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 webpki-roots = "1"
 wuff = "0.2"
+openh264 = "0.9"
+re_mp4 = "0.6"
+cpal = "0.15"
+symphonia = { version = "0.5", default-features = false, features = ["aac"] }
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 wry = { version = "0.58", features = ["devtools"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# Debian/Pardus: libwebkit2gtk-4.1-dev ve libgtk-3-dev gerekir
+# Debian/Pardus: libwebkit2gtk-4.1-dev, libgtk-3-dev ve libasound2-dev gerekir
 wry = { version = "0.58", features = ["devtools"] }
 gtk = "0.19"
 x11rb = "0.13"

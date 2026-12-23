@@ -343,8 +343,8 @@ impl<'a> Builder<'a> {
                         q = R::new(inn.x + (inn.w - n.w * f) / 2.0, inn.y + (inn.h - n.h * f) / 2.0, n.w * f, n.h * f);
                     }
                     out.push(It::Img(q, k.clone(), inn, if e == [0.0; 4] { rad } else { [0.0; 4] }, s.opacity));
-                    if b.node.is_some_and(|n| self.dom.tag(n) == "video") && inn.w > 60.0 && inn.h > 60.0 {
-                        // Oynat düğmesi: KızılFire video açamaz, basınca sistem motoru oynatır
+                    if b.node.is_some_and(|n| self.dom.tag(n) == "video") && !k.starts_with("film:") && inn.w > 60.0 && inn.h > 60.0 {
+                        // Oynat düğmesi: MP4 KızılFire'da oynar, başka biçimde basınca sistem motoruna geçilir
                         let d = 56.0;
                         let c = R::new(inn.x + (inn.w - d) / 2.0, inn.y + (inn.h - d) / 2.0, d, d);
                         out.push(It::Rect(c, Rgba(0, 0, 0, 170), [d / 2.0; 4]));

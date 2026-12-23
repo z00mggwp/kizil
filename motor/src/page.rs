@@ -62,6 +62,8 @@ pub enum Cmd {
     Stop,
     /// Sekme kapandı
     Bye,
+    /// Videonun yeni karesi hazır
+    Frame(Id),
     #[cfg(test)]
     Boom,
     Net(u64, What),
@@ -76,6 +78,8 @@ pub enum What {
     /// Engelleyicinin durdurduğu resim
     Ad(Arc<str>),
     Img(Arc<str>, Option<(Arc<Vec<u8>>, Natural)>),
+    /// İndirilip ayrıştırılan video: (öğe, sessiz mi, sonuç)
+    Film(Id, bool, Result<Arc<crate::media::Movie>, String>),
     Pic((Arc<str>, u32, u32), Option<Vec<[u8; 4]>>),
     Icon(Vec<[u8; 4]>),
     /// Simge dosyası (SVG parçaları)
@@ -242,6 +246,8 @@ struct Page {
     pics: Pics,
     /// Betiğin çizdiği alanlar ve onlarda kullanılan açılmış resimler
     boards: HashMap<Id, Board>,
+    /// Videolar; None: indiriliyor
+    films: HashMap<Id, Option<crate::media::Player>>,
     stock: canvas::Stock,
     /// Çizim alanları değişti; bir sonraki kare zamanı
     frame: Option<Instant>,
@@ -378,7 +384,7 @@ impl Csp {
 impl Page {
     fn new(ctx: Arc<Ctx>, tx: Sender<Cmd>, out: Box<dyn Fn(Ev) + Send>, dark: bool) -> Self {
         let sh = Shaper::new(ctx.fonts.clone());
-        Self { ctx, tx, out, sh, gen: 0, trip: 0, url: Url::parse("about:blank").expect("adres"), own: false, addr: Url::parse("about:blank").expect("adres"), dom: None, css: vec![], slots: 0, imports: 0, sheets_left: 0, css_until: Instant::now(), sizes: HashMap::new(), bytes: HashMap::new(), asked: HashSet::new(), ads: HashSet::new(), busy: 0, total: 0, pics: HashMap::new(), boards: HashMap::new(), stock: HashMap::new(), frame: None, eyes: vec![], decoding: HashSet::new(), values: HashMap::new(), focus: None, vw: 1000.0, vh: 700.0, k: 1.0, y: 0.0, dark, shown: true, cascade: None, sets: HashMap::new(), sprites: HashMap::new(), rolls: HashMap::new(), areas: HashMap::new(), slid: false, tree: None, parsed: HashMap::new(), made: HashMap::new(), adopted: HashMap::new(), due: None, last: None, refresh: 0, tr: true, scripting: false, plain: false, src: String::new(), csp: Csp::default(), jobs: VecDeque::new(), queue: VecDeque::new(), loose: vec![], phase: 0, solid: HashSet::new(), timers: vec![], types: HashSet::new(), kept: HashSet::new(), ran: HashSet::new(), ids: None, rects: HashMap::new(), order: vec![], stale: true, forced: 0, restyle: false, ready: None, looks: HashMap::new(), picks: HashMap::new(), born: Instant::now(), until: Instant::now(), gesture: Instant::now() - Duration::from_secs(60), judge: None, glance: None, glanced: false, leaving: false, judged: false, typed: false, over: None, heavy: 0, files: 0, faults: 0, fetched: 0, coming: 0, brought: HashSet::new(), bases: vec![], atlas: vec![], pass: String::new(), says: 0, first: 0, mem0: 0, swap: false }
+        Self { ctx, tx, out, sh, gen: 0, trip: 0, url: Url::parse("about:blank").expect("adres"), own: false, addr: Url::parse("about:blank").expect("adres"), dom: None, css: vec![], slots: 0, imports: 0, sheets_left: 0, css_until: Instant::now(), sizes: HashMap::new(), bytes: HashMap::new(), asked: HashSet::new(), ads: HashSet::new(), busy: 0, total: 0, pics: HashMap::new(), boards: HashMap::new(), films: HashMap::new(), stock: HashMap::new(), frame: None, eyes: vec![], decoding: HashSet::new(), values: HashMap::new(), focus: None, vw: 1000.0, vh: 700.0, k: 1.0, y: 0.0, dark, shown: true, cascade: None, sets: HashMap::new(), sprites: HashMap::new(), rolls: HashMap::new(), areas: HashMap::new(), slid: false, tree: None, parsed: HashMap::new(), made: HashMap::new(), adopted: HashMap::new(), due: None, last: None, refresh: 0, tr: true, scripting: false, plain: false, src: String::new(), csp: Csp::default(), jobs: VecDeque::new(), queue: VecDeque::new(), loose: vec![], phase: 0, solid: HashSet::new(), timers: vec![], types: HashSet::new(), kept: HashSet::new(), ran: HashSet::new(), ids: None, rects: HashMap::new(), order: vec![], stale: true, forced: 0, restyle: false, ready: None, looks: HashMap::new(), picks: HashMap::new(), born: Instant::now(), until: Instant::now(), gesture: Instant::now() - Duration::from_secs(60), judge: None, glance: None, glanced: false, leaving: false, judged: false, typed: false, over: None, heavy: 0, files: 0, faults: 0, fetched: 0, coming: 0, brought: HashSet::new(), bases: vec![], atlas: vec![], pass: String::new(), says: 0, first: 0, mem0: 0, swap: false }
     }
 
     /// Bir sonraki uyanma zamanı
@@ -489,6 +495,11 @@ impl Page {
             }
             Cmd::Show(b) => {
                 self.shown = b;
+                // Arka plandaki sekmenin videosu durur
+                if !b {
+                    let playing: Vec<Id> = self.films.iter().filter(|f| f.1.as_ref().is_some_and(|p| p.playing)).map(|f| *f.0).collect();
+                    playing.into_iter().for_each(|n| { self.play(n, false, false); });
+                }
                 if b { self.soon(0) } else {
                     // Arka plandaki sekme çizilmiş hiçbir şey tutmaz
                     self.pics = HashMap::new();
@@ -536,6 +547,7 @@ impl Page {
             Cmd::Settle => self.judged = true,
             Cmd::Fill(l) => self.fill(&l),
             Cmd::Bye => {}
+            Cmd::Frame(n) => self.framed(n),
             Cmd::Key(k) => if self.scripting { self.gesture = Instant::now(); self.jobs.push_back(Job::Key(k)) } else { self.key(k) },
             Cmd::Text(t) => if self.scripting { self.gesture = Instant::now(); self.jobs.push_back(Job::Text(t)) } else { self.type_in(&t) },
             Cmd::Choose(n, v) => {
@@ -614,6 +626,20 @@ impl Page {
                 self.ads.insert(k.clone());
                 self.got(What::Img(k, None));
             }
+            What::Film(n, muted, r) => match r {
+                Ok(m) => {
+                    if !self.films.contains_key(&n) { return }
+                    let tx = self.tx.clone();
+                    let mut player = crate::media::Player::new(m, muted, move || tx.send(Cmd::Frame(n)).is_ok());
+                    player.set(self.shown);
+                    self.films.insert(n, Some(player));
+                    self.label_film(n);
+                }
+                Err(e) => {
+                    self.films.remove(&n);
+                    self.needs(&format!("Video ({e})"));
+                }
+            },
             What::Img(k, d) => {
                 self.busy = self.busy.saturating_sub(1);
                 let n = match d {
@@ -909,7 +935,7 @@ impl Page {
         let own = self.own;
         let key = move |s: &str| -> Arc<str> {
             let s = s.trim();
-            if s.starts_with("data:") || s.starts_with("svg:") || s.starts_with("tuval:") { return s.into() }
+            if s.starts_with("data:") || s.starts_with("svg:") || s.starts_with("tuval:") || s.starts_with("film:") || s.starts_with("durdu:") { return s.into() }
             // İnternet sayfası programın iç adreslerini ya da dosyaları isteyemez
             base.join(s).ok().filter(|u| u.scheme().starts_with("http") && !own).map_or("".into(), |u| u.as_str().into())
         };
@@ -989,6 +1015,14 @@ impl Page {
         self.last = Some((spots, Arc::new(scene)));
         self.pictures();
         self.send();
+        // autoplay videoları kendiliğinden başlar
+        let mut auto: Vec<(Id, bool)> = vec![];
+        if let Some(d) = &self.dom {
+            d.walk(0, &mut |d, n| { if d.tag(n) == "video" && d.attr(n, "autoplay").is_some() { auto.push((n, d.attr(n, "muted").is_some())) } true });
+        }
+        for (n, muted) in auto {
+            if !self.films.contains_key(&n) { self.play(n, true, muted); }
+        }
         // Görünürlük ve boyut gözcüleri yeni yerleşime baksın
         if self.types.contains("$bak") && !self.jobs.iter().any(|j| matches!(j, Job::Win("$bak"))) { self.jobs.push_back(Job::Win("$bak")) }
     }
@@ -1050,7 +1084,7 @@ impl Page {
         });
     }
     fn want(&mut self, k: Arc<str>) {
-        if k.is_empty() || &*k == layout::SPRITE || k.starts_with("tuval:") || !self.asked.insert(k.clone()) || self.asked.len() > 800 {
+        if k.is_empty() || &*k == layout::SPRITE || k.starts_with("tuval:") || k.starts_with("film:") || k.starts_with("durdu:") || !self.asked.insert(k.clone()) || self.asked.len() > 800 {
             return;
         }
         self.busy += 1;
@@ -1093,6 +1127,12 @@ impl Page {
                 let (w, h) = paint::pixels(&R::new(0.0, 0.0, r.w * self.k, r.h * self.k));
                 if w as u64 * h as u64 <= 24_000_000 {
                     if k.starts_with("tuval:") { areas.push((k.clone(), w, h)) }
+                    if let Some(n) = k.strip_prefix("film:").or_else(|| k.strip_prefix("durdu:")).and_then(|n| n.parse::<Id>().ok()) {
+                        if let (false, Some(Some(f))) = (self.pics.contains_key(&(k.clone(), w, h)), self.films.get(&n)) {
+                            if let Some((p, pw, ph)) = &f.frame { self.pics.insert((k.clone(), w, h), Arc::new(crate::media::scale(p, *pw, *ph, w, h))); }
+                        }
+                        continue;
+                    }
                     near.insert((k.clone(), w, h));
                 }
             }
@@ -1298,7 +1338,7 @@ impl Page {
                 let new = new || self.attr(n, "target").is_some_and(|t| t == "_blank");
                 self.follow(&h, new);
             }
-            "video" => self.needs("Video"),
+            "video" => { let on = self.films.get(&n).is_some_and(|f| f.as_ref().is_some_and(|p| p.playing)); if !self.play(n, !on, false) { self.needs("Video") } }
             "iframe" => if let Some(u) = self.attr(n, "src") { self.follow(&u, true) },
             "label" => {
                 let t = {
@@ -1688,6 +1728,69 @@ impl Page {
         if self.scripting { self.jobs.push_back(Job::Hash(old, u.to_string())) }
         (self.out)(Ev::Moved(u, !replace));
     }
+    /// Öğenin KızılFire'ın oynatabileceği (MP4) kaynağı
+    fn mp4_source(&self, n: Id) -> Option<Url> {
+        let d = self.dom.as_ref()?;
+        let mp4 = |src: &str, kind: &str| {
+            let u = self.url.join(src.trim()).ok().filter(|u| u.scheme().starts_with("http"))?;
+            let path = u.path().to_ascii_lowercase();
+            (kind.trim().to_ascii_lowercase().starts_with("video/mp4") || kind.is_empty() && (path.ends_with(".mp4") || path.ends_with(".m4v"))).then_some(u)
+        };
+        if let Some(s) = d.attr(n, "src").filter(|s| !s.trim().is_empty()) { return mp4(s, "") }
+        d.elem_kids(n).filter(|k| d.tag(*k) == "source").find_map(|k| mp4(d.attr(k, "src")?, d.attr(k, "type").unwrap_or("")))
+    }
+    /// Videoyu oynatır ya da durdurur. false: KızılFire bunu oynatamaz.
+    fn play(&mut self, n: Id, on: bool, muted: bool) -> bool {
+        if !self.has(n) || self.own { return false }
+        match self.films.get_mut(&n) {
+            Some(Some(p)) => { p.set(on); self.label_film(n) }
+            Some(None) => {}
+            None if !on => {}
+            None => {
+                let Some(u) = self.mp4_source(n) else { return false };
+                if self.films.len() >= 4 { return false }
+                self.films.insert(n, None);
+                let (net, from) = (self.ctx.net.clone(), self.url.clone());
+                self.task(async move {
+                    let r = net.get(Req { url: u, kind: Kind::Media, body: None, from: Some(from), extra: None }).await;
+                    let r = match r {
+                        Ok(r) if r.status == 200 => tokio::task::spawn_blocking(move || crate::media::open(r.body).map(Arc::new)).await.unwrap_or_else(|_| Err("video okunamadı".into())),
+                        Ok(r) => Err(format!("video alınamadı ({})", r.status)),
+                        Err(e) => Err(e),
+                    };
+                    What::Film(n, muted, r)
+                });
+            }
+        }
+        true
+    }
+    /// Oynayan ve duran video ayrı anahtar taşır: duranın üstüne oynat düğmesi çizilir
+    fn label_film(&mut self, n: Id) {
+        let Some(Some(p)) = self.films.get(&n) else { return };
+        let (now, old) = if p.playing { ("film", "durdu") } else { ("durdu", "film") };
+        let size = Natural { w: p.movie.w as f32, h: p.movie.h as f32 };
+        let old: Arc<str> = format!("{old}:{n}").into();
+        self.sizes.remove(&old);
+        self.sizes.insert(format!("{now}:{n}").into(), size);
+        self.pics.retain(|k, _| k.0 != old);
+        self.soon(0);
+    }
+    fn framed(&mut self, n: Id) {
+        let Some(Some(p)) = self.films.get_mut(&n) else { return };
+        if p.ended.swap(false, std::sync::atomic::Ordering::AcqRel) {
+            p.playing = false;
+            self.label_film(n);
+        }
+        let Some(Some(p)) = self.films.get_mut(&n) else { return };
+        let Some(f) = p.slot.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
+        p.frame = Some(f);
+        let (a, b) = (format!("film:{n}"), format!("durdu:{n}"));
+        self.pics.retain(|k, _| *k.0 != *a && *k.0 != *b);
+        if self.shown {
+            self.pictures();
+            self.send();
+        }
+    }
     fn needs(&mut self, why: &str) {
         if self.own || self.leaving || self.judged && !self.touched() { return }
         self.judged = true;
@@ -1707,6 +1810,7 @@ impl Page {
         (self.brought, self.bases, self.atlas, self.pass) = (HashSet::new(), vec![], vec![], String::new());
         self.solid = HashSet::new();
         (self.boards, self.stock, self.frame, self.eyes) = (HashMap::new(), HashMap::new(), None, vec![]);
+        self.films = HashMap::new();
         (self.rects, self.order, self.born, self.mem0) = (HashMap::new(), vec![], Instant::now(), crate::MEM.allocated());
     }
     /// Betik motoru durduruldu; sayfa göründüğü hâliyle kalır

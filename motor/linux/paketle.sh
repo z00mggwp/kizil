@@ -54,6 +54,6 @@ mkdir -p "$T"
 cp $D/usr/bin/kizil "$T/"
 cp $D/usr/share/icons/hicolor/256x256/apps/kizil.png linux/kizil.desktop UCUNCU-TARAF-LISANSLARI.txt "$T/"
 cp "$L" "$T/LICENSE.txt"
-printf 'Kizil V.%s\nCopyright (C) 2026 Ozispro\nLisans: GPL-3.0 (LICENSE.txt)\nKaynak kod: https://github.com/Ozispro/kizil (etiket: v%s)\n\nPardus, Debian ve Ubuntu için .deb dosyası daha kolaydır.\nBu klasör için gerekenler: webkit2gtk-4.1 ve gtk3. Çalıştırmak için: ./kizil\n' "$V" "$V" > "$T/OKU.txt"
+printf 'Kizil V.%s\nCopyright (C) 2026 Ozispro\nLisans: GPL-3.0 (LICENSE.txt)\nKaynak kod: https://github.com/Ozispro/kizil (etiket: v%s)\n\nPardus, Debian ve Ubuntu için .deb dosyası daha kolaydır.\nBu klasör için gerekenler: webkit2gtk-4.1, gtk3 ve ALSA (libasound2). Çalıştırmak için: ./kizil\n' "$V" "$V" > "$T/OKU.txt"
 tar -C $K --owner=0 --group=0 -czf "cikti/Kizil-V.$V-Linux.tar.gz" "Kizil V.$V"
 ls -la cikti

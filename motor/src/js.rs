@@ -597,6 +597,7 @@ const NATIVE: &[(&str, NativeFunctionPointer)] = &[
     ("title", |_, _, _| { page(|p| p.retitle())?; ok!(true) }),
     ("toast", |_, a, c| { let t = text(a, 0, c)?; page(|p| if p.says < 5 { p.says += 1; (p.out)(Ev::Say(format!("Sayfa diyor ki: {}", t.chars().take(160).collect::<String>()))) })?; ok!(true) }),
     ("copyText", |_, a, c| { let t = text(a, 0, c)?; page(|p| if p.touched() { (p.out)(Ev::Copy(t.chars().take(100_000).collect())) })?; ok!(true) }),
+    ("film", |_, a, _| { let (i, on, muted) = (id(a, 0), yes(a, 1), yes(a, 2)); ok!(page(|p| p.play(i, on, muted))?) }),
     ("need", |_, a, c| { let t = text(a, 0, c)?; page(|p| if p.touched() { p.needs(&t) })?; ok!(true) }),
     ("inlineOk", |_, _, _| ok!(page(|p| p.csp.inline(""))?)),
     ("size", |_, _, c| { let v = page(|p| [p.vw, p.vh, p.k])?; list(v.map(|v| JsValue::from(v as f64)), c) }),
