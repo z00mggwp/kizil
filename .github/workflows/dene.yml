@@ -1,0 +1,45 @@
+name: dene
+on: { push: { branches: [motor-dene] } }
+permissions: { contents: read }
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup update stable --no-self-update
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: motor }
+      - run: cargo test --release -- --nocapture
+        working-directory: motor
+  resim:
+    runs-on: windows-latest
+    strategy: { fail-fast: false, matrix: { surum: [eski, yeni] } }
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0 }
+      - run: rustup update stable --no-self-update
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: motor, key: "${{ matrix.surum }}", cache-on-failure: true }
+      - if: matrix.surum == 'eski'
+        run: git checkout 41c9de3 -- motor && rm -f motor/src/woff.rs
+      - run: cargo build --profile dene --features cek
+        working-directory: motor
+      - run: |
+          mkdir -p dene/f p cikti && cd p
+          for x in @fontsource-variable/inter @fontsource/playfair-display material-icons; do npm pack $x --silent; done
+          for t in *.tgz; do mkdir "${t%.tgz}" && tar xzf $t -C "${t%.tgz}"; done
+          cp fontsource-variable-inter*/package/files/inter-latin-wght-normal.woff2 ../dene/f/inter-latin.woff2
+          cp fontsource-variable-inter*/package/files/inter-latin-ext-wght-normal.woff2 ../dene/f/inter-ext.woff2
+          cp fontsource-playfair*/package/files/playfair-display-latin-700-normal.woff2 ../dene/f/playfair.woff2
+          cp fontsource-playfair*/package/files/playfair-display-latin-700-normal.woff ../dene/f/playfair.woff
+          cp material-icons-*/package/iconfont/material-icons.woff2 ../dene/f/icons.woff2
+          cd .. && (python -m http.server 8123 --bind 127.0.0.1 -d dene &) ; sleep 2
+          E=motor/target/dene/kizil-motor.exe
+          i=0; for u in http://127.0.0.1:8123/sayfa.html https://developer.mozilla.org/en-US/ https://www.rust-lang.org/ https://tailwindcss.com/ https://tr.wikipedia.org/wiki/Malatya https://astro.build/; do
+            i=$((i+1)); timeout 60 $E --cek $u cikti/$i-${{ matrix.surum }}.png 1280 900 || echo "olmadı $u"
+            [ ${{ matrix.surum }} = yeni ] && timeout 60 "/c/Program Files/Google/Chrome/Application/chrome.exe" --headless=new --disable-gpu --hide-scrollbars --window-size=1280,900 --virtual-time-budget=8000 --screenshot="$(cygpath -w $PWD/cikti/$i-chrome.png)" $u || true
+          done; ls -la cikti
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: { name: "resim-${{ matrix.surum }}", path: cikti }

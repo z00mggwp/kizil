@@ -1,0 +1,23 @@
+<!doctype html><html lang="tr"><meta charset="utf-8"><title>Deneme</title><style>
+@font-face{font-family:Inter;font-weight:100 900;src:url(f/inter-latin.woff2) format("woff2");unicode-range:U+0000-00FF,U+2000-206F}
+@font-face{font-family:Inter;font-weight:100 900;src:url(f/inter-ext.woff2) format("woff2");unicode-range:U+0100-02FF}
+@font-face{font-family:Playfair;font-weight:700;src:url(f/playfair.woff2) format("woff2"),url(f/playfair.woff) format("woff")}
+@font-face{font-family:PlayfairW;font-weight:700;src:url(f/playfair.woff) format("woff")}
+@font-face{font-family:"Material Icons";src:url(f/icons.woff2) format("woff2")}
+@keyframes gel{from{opacity:0;transform:translateY(30px)}to{opacity:1;transform:none}}
+*{box-sizing:border-box}body{margin:0;font:16px/1.6 Inter,sans-serif;color:#1d2433;background:#fff}
+.mi{font-family:"Material Icons";font-size:24px;line-height:1;vertical-align:middle}
+nav{display:flex;align-items:center;gap:28px;padding:18px 48px;border-bottom:1px solid #e6e8ef}nav b{font-size:20px;font-weight:800;margin-right:auto}
+.hero{padding:56px 48px;background-image:linear-gradient(#e9ecf5 1px,transparent 1px),linear-gradient(90deg,#e9ecf5 1px,transparent 1px);background-size:32px 32px;display:flex;gap:48px}
+h1{font:700 56px/1.08 Playfair,serif;margin:0 0 16px}.hero p{font-size:18px;color:#4a5468;max-width:520px}
+.btn{display:inline-block;padding:12px 22px;border-radius:10px;background:#b3261e;color:#fff;font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.2),0 8px 24px rgba(179,38,30,.35)}
+.cards{position:relative;width:420px;height:260px}.cards div{position:absolute;width:220px;height:140px;border-radius:16px;padding:18px;color:#fff;font-weight:600;box-shadow:0 12px 30px rgba(20,24,40,.25)}
+.a{left:10px;top:50px;background:#30477a;transform:rotate(-9deg)}.b{left:120px;top:30px;background:#7a3048;transform:rotate(4deg)}.c{left:190px;top:100px;background:radial-gradient(circle at top right,#f2a65a,#b3261e 70%);transform:rotate(12deg) scale(.9)}
+.row{display:grid;grid-template-columns:repeat(3,1fr);gap:24px;padding:36px 48px}.k{border:1px solid #e6e8ef;border-radius:14px;padding:22px;opacity:0;animation:gel .6s both}
+.k h3{margin:8px 0 6px;font-weight:700}.j{text-align:justify;margin:0}.ok{display:inline-block;width:10px;height:10px;border:solid #b3261e;border-width:0 2px 2px 0;transform:rotate(-45deg)}
+.w{font:700 28px PlayfairW}.t{display:inline-block;transform:scale(1.5);transform-origin:0 50%}
+</style><nav><b>AVATAR Tasarım</b><span>Ürünler</span><span>Fiyatlar</span><span>İletişim</span><span class="mi">search</span><span class="mi">menu</span></nav>
+<div class="hero"><div><h1>Yazı, sayfanın sesidir.</h1><p>Ağır, ince, eğik ya da dik: “AVATAR”, “Type”, “Wave” sözcüklerinde harf aralığına bakın. Işık şöyle görünür: ğüşiöç ĞÜŞİÖÇ.</p><p><span class="btn">Hemen başla</span></p></div><div class="cards"><div class="a">Birinci kart</div><div class="b">İkinci kart</div><div class="c">Üçüncü kart</div></div></div>
+<div class="row"><div class="k"><span class="mi">home</span><h3>İki yana yaslı</h3><p class="j">Bu paragraf iki yana yaslanmıştır; sözcük araları satır sonuna kadar eşit biçimde açılır, son satır ise olduğu gibi kalır.</p></div>
+<div class="k"><span class="mi">bolt</span><h3>Belirerek gelen kutu <i class="ok"></i></h3><p style="font-weight:300">İnce yazı (300)</p><p style="font-weight:900">Çok kalın yazı (900)</p></div>
+<div class="k"><span class="mi">favorite</span><h3>WOFF dosyası</h3><span class="w">Bin dokuz yüz</span><p><span class="t">Büyütülmüş</span></p></div></div>
